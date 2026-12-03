@@ -12,12 +12,17 @@ const BLANK = {
   urgency:"", availability:"", intake_notes:""
 };
 
+const VEHICLE_KEYS = ["vehicle_year", "vehicle_make", "vehicle_model", "vehicle_trim", "vehicle_engine"];
+const VEHICLE_LABELS = ["Vehicle year", "Vehicle make", "Vehicle model", "Vehicle trim", "Engine"];
+const UNKNOWN = "Not sure";
+
 export default function CallIntakePage() {
   const supabase = useMemo(() => getSupabase(), []);
   const [authorized,setAuthorized] = useState(null);
   const [role,setRole] = useState(null);
   const [form,setForm] = useState(BLANK);
   const [saving,setSaving] = useState(false);
+  const [vehicleMode,setVehicleMode] = useState("manual");
   const [message,setMessage] = useState("");
 
   useEffect(() => { init(); }, []);
@@ -35,6 +40,11 @@ export default function CallIntakePage() {
   function change(e){ setForm(v => ({...v,[e.target.name]:e.target.value})); }
   function changeVehicle(v){
     setForm(f => ({...f,vehicle_year:v.year,vehicle_make:v.make,vehicle_model:v.model,vehicle_trim:v.trim,vehicle_engine:v.engine}));
+  }
+
+  function skipUnknownVehicleDetails(){
+    setVehicleMode("manual");
+    setForm(current => ({...current, ...Object.fromEntries(VEHICLE_KEYS.map(key => [key, String(current[key] || "").trim() || UNKNOWN]))}));
   }
 
   function complaint(){
@@ -55,38 +65,38 @@ export default function CallIntakePage() {
   async function save(createJob){
     setMessage("");
     if(
-      !form.full_name ||
-      !form.phone ||
-      !form.service_location ||
-      !form.vehicle_year ||
-      !form.vehicle_make ||
-      !form.vehicle_model ||
-      !form.vehicle_trim ||
-      !form.vehicle_engine ||
-      !form.issue_description
+      !form.full_name.trim() ||
+      !form.phone.trim() ||
+      !form.service_location.trim() ||
+      !form.issue_description.trim()
     ){
-      setMessage("Complete the caller, location, Year, Make, Model, Trim/Configuration, Engine, and main problem first.");
+      setMessage("Complete the caller name, phone, location, and main problem. Vehicle details may be confirmed later.");
       return;
     }
+    // Normalize incomplete vehicle details for both the request and linked vehicle.
+    // Staff never need to wait for the external catalog before saving.
+    const vehicleDetails = Object.fromEntries(VEHICLE_KEYS.map(key => [key, String(form[key] || "").trim() || UNKNOWN]));
+    const needsVehicleConfirmation = VEHICLE_KEYS.some(key => vehicleDetails[key].toLowerCase() === UNKNOWN.toLowerCase());
+    const notes = [form.intake_notes.trim(), needsVehicleConfirmation ? "Vehicle details incomplete; confirm year, make, model, trim and engine before selecting parts." : ""].filter(Boolean).join("\n") || null;
     setSaving(true);
     try {
       const { data:request,error } = await supabase.from("service_requests").insert({
         full_name:form.full_name, phone:form.phone, email:form.email||null,
         preferred_contact:form.preferred_contact, service_location:form.service_location,
-        vehicle_year:form.vehicle_year, vehicle_make:form.vehicle_make, vehicle_model:form.vehicle_model,
-        vehicle_trim:form.vehicle_trim, vehicle_engine:form.vehicle_engine,
+        ...vehicleDetails,
         issue_description:form.issue_description, intake_source:"phone",
         vehicle_starts:form.vehicle_starts||null, vehicle_drivable:form.vehicle_drivable||null,
         warning_lights:form.warning_lights||null, fluid_leaks:form.fluid_leaks||null,
         unusual_noises:form.unusual_noises||null, issue_started:form.issue_started||null,
         recent_repairs:form.recent_repairs||null, urgency:form.urgency||null,
-        availability:form.availability||null, intake_notes:form.intake_notes||null,
+        availability:form.availability||null, intake_notes:notes,
         status:createJob ? "converted" : "new"
       }).select().single();
       if(error) throw error;
 
       if(!createJob){
         setForm(BLANK);
+        setVehicleMode("manual");
         setMessage("Saved as a new service request.");
         return;
       }
@@ -103,14 +113,14 @@ export default function CallIntakePage() {
       }
 
       const vr=await supabase.from("vehicles").insert({
-        customer_id:customer.id,year:form.vehicle_year,make:form.vehicle_make,model:form.vehicle_model,
-        trim:form.vehicle_trim,engine:form.vehicle_engine
+        customer_id:customer.id,year:vehicleDetails.vehicle_year,make:vehicleDetails.vehicle_make,model:vehicleDetails.vehicle_model,
+        trim:vehicleDetails.vehicle_trim,engine:vehicleDetails.vehicle_engine
       }).select().single();
       if(vr.error) throw vr.error;
 
       const jr=await supabase.from("jobs").insert({
         service_request_id:request.id,customer_id:customer.id,vehicle_id:vr.data.id,
-        service_location:form.service_location,complaint:complaint(),internal_notes:form.intake_notes||null,status:"new"
+        service_location:form.service_location,complaint:complaint(),internal_notes:notes,status:"new"
       }).select().single();
       if(jr.error) throw jr.error;
 
@@ -154,8 +164,16 @@ export default function CallIntakePage() {
 
     <section className="admin-panel">
       <h2>2. Vehicle</h2>
-      <p><strong>Ask:</strong> “What year, make, model, trim, and engine is it?” All five vehicle fields are required before saving.</p>
-      <div className="admin-form-grid"><VehicleFields value={vehicle} onChange={changeVehicle} required/></div>
+      <p><strong>Ask:</strong> “What year, make, model, trim, and engine is it?” Enter whatever the caller knows. Unknown details do not block a ticket.</p>
+      <div className="admin-header-actions">
+        <button type="button" className={vehicleMode === "manual" ? "btn btn-primary" : "btn btn-secondary"} disabled={saving} onClick={()=>setVehicleMode("manual")}>Quick manual entry</button>
+        <button type="button" className={vehicleMode === "lookup" ? "btn btn-primary" : "btn btn-secondary"} disabled={saving} onClick={()=>setVehicleMode("lookup")}>Look up vehicle</button>
+        <button type="button" className="btn btn-secondary" disabled={saving} onClick={skipUnknownVehicleDetails}>I’m not sure — skip lookup</button>
+      </div>
+      <div className="admin-form-grid">
+        {vehicleMode === "lookup" ? <VehicleFields value={vehicle} onChange={changeVehicle}/> : VEHICLE_KEYS.map((key,index)=><label key={key}>{VEHICLE_LABELS[index]}<input name={key} value={form[key]} onChange={change} placeholder="Not sure / optional" disabled={saving}/></label>)}
+      </div>
+      <p>Any blank vehicle fields will be saved as Not sure. Confirm vehicle details before ordering parts.</p>
     </section>
 
     <section className="admin-panel">
@@ -186,7 +204,7 @@ export default function CallIntakePage() {
     <section className="admin-panel">
       <h2>5. Repeat It Back & Save</h2>
       <p><strong>Say:</strong> “Let me make sure I have this right before we hang up.”</p>
-      <p><strong>{form.full_name || "Customer"}</strong> • {form.phone || "phone"} • {[form.vehicle_year,form.vehicle_make,form.vehicle_model,form.vehicle_trim,form.vehicle_engine].filter(Boolean).join(" ") || "vehicle not finished"} • {form.service_location || "location not entered"}</p>
+      <p><strong>{form.full_name || "Customer"}</strong> • {form.phone || "phone"} • {[form.vehicle_year,form.vehicle_make,form.vehicle_model,form.vehicle_trim,form.vehicle_engine].filter(Boolean).join(" ") || "Vehicle details not sure"} • {form.service_location || "location not entered"}</p>
       <div className="admin-header-actions">
         <button className="btn btn-secondary" disabled={saving} onClick={()=>save(false)}>{saving?"Saving...":"Save as Service Request"}</button>
         <button className="btn btn-primary" disabled={saving} onClick={()=>save(true)}>{saving?"Creating...":"Save & Create Job"}</button>

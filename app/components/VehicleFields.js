@@ -4,9 +4,16 @@ import { useEffect, useState } from "react";
 
 async function loadOptions(params) {
   const query = new URLSearchParams(params);
-  const response = await fetch("/api/vehicle-catalog?" + query.toString(), {
-    cache: "no-store"
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  let response;
+  try {
+    response = await fetch("/api/vehicle-catalog?" + query.toString(), {
+      cache: "no-store", signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
@@ -24,9 +31,11 @@ export default function VehicleFields({ value, onChange }) {
   const [engines,setEngines] = useState([]);
   const [loading,setLoading] = useState("years");
   const [message,setMessage] = useState("");
+  const [manual,setManual] = useState(false);
 
   useEffect(() => {
     let active = true;
+    if (manual) return () => { active = false; };
     setLoading("years");
     setMessage("");
 
@@ -46,10 +55,11 @@ export default function VehicleFields({ value, onChange }) {
       });
 
     return () => { active = false; };
-  }, []);
+  }, [manual]);
 
   useEffect(() => {
     let active = true;
+    if (manual) return () => { active = false; };
     setMakes([]);
     setModels([]);
     setTrims([]);
@@ -75,10 +85,11 @@ export default function VehicleFields({ value, onChange }) {
       });
 
     return () => { active = false; };
-  }, [value.year]);
+  }, [manual, value.year]);
 
   useEffect(() => {
     let active = true;
+    if (manual) return () => { active = false; };
     setModels([]);
     setTrims([]);
     setEngines([]);
@@ -103,10 +114,11 @@ export default function VehicleFields({ value, onChange }) {
       });
 
     return () => { active = false; };
-  }, [value.year, value.make]);
+  }, [manual, value.year, value.make]);
 
   useEffect(() => {
     let active = true;
+    if (manual) return () => { active = false; };
     setTrims([]);
     setEngines([]);
 
@@ -135,10 +147,11 @@ export default function VehicleFields({ value, onChange }) {
       });
 
     return () => { active = false; };
-  }, [value.year, value.make, value.model]);
+  }, [manual, value.year, value.make, value.model]);
 
   useEffect(() => {
     let active = true;
+    if (manual) return () => { active = false; };
     setEngines([]);
 
     if (!value.year || !value.make || !value.model || !value.trim) {
@@ -159,7 +172,7 @@ export default function VehicleFields({ value, onChange }) {
         if (!active) return;
         setEngines(options);
 
-        if (options.length === 1) {
+        if (options.length === 1 && !value.engine) {
           onChange({ ...value, engine: options[0].value });
         } else if (!options.length) {
           setMessage("No engine choices were found for that exact trim.");
@@ -174,7 +187,7 @@ export default function VehicleFields({ value, onChange }) {
       });
 
     return () => { active = false; };
-  }, [value.year, value.make, value.model, value.trim]);
+  }, [manual, value.year, value.make, value.model, value.trim]);
 
   function change(field,nextValue) {
     const next = { ...value, [field]: nextValue };
@@ -197,6 +210,18 @@ export default function VehicleFields({ value, onChange }) {
 
     onChange(next);
   }
+
+  if (manual) return <>
+    {[["year", "Vehicle year"], ["make", "Vehicle make"], ["model", "Vehicle model"], ["trim", "Vehicle trim"], ["engine", "Engine"]].map(([field, label]) => (
+      <label key={field}>{label} <span aria-hidden="true">*</span>
+        <input required value={value[field] || ""} onChange={(e) => onChange({...value, [field]: e.target.value})}
+          placeholder={field === "trim" || field === "engine" ? "Enter details or Not sure" : label}
+          inputMode={field === "year" ? "numeric" : "text"} />
+      </label>
+    ))}
+    <div className="vehicle-cascade-note">Enter your vehicle details. If you do not know the trim or engine, enter Not sure. We will confirm the vehicle before selecting parts.</div>
+    <button type="button" onClick={() => { setManual(false); onChange({year:"",make:"",model:"",trim:"",engine:""}); }}>Use vehicle lookup instead</button>
+  </>;
 
   return <>
     <label>
@@ -252,7 +277,8 @@ export default function VehicleFields({ value, onChange }) {
         <option value="">
           {!value.model ? "Select model first" : loading==="trims" ? "Loading trims..." : "Select trim"}
         </option>
-        {trims.map((item)=><option key={item.id || item.value} value={item.value}>{item.label}</option>)}
+        {trims.filter((item)=>item.value !== "Not sure").map((item)=><option key={item.id || item.value} value={item.value}>{item.label}</option>)}
+        <option value="Not sure">Not sure / trim not listed</option>
       </select>
     </label>
 
@@ -267,10 +293,12 @@ export default function VehicleFields({ value, onChange }) {
         <option value="">
           {!value.trim ? "Select trim first" : loading==="engines" ? "Loading engines..." : "Select engine"}
         </option>
-        {engines.map((item)=><option key={item.id || item.value} value={item.value}>{item.label}</option>)}
+        {engines.filter((item)=>item.value !== "Not sure").map((item)=><option key={item.id || item.value} value={item.value}>{item.label}</option>)}
+        <option value="Not sure">Not sure / engine not listed</option>
       </select>
     </label>
 
-    {message && <div className="vehicle-cascade-note" aria-live="polite">{message}</div>}
+    {message && <div className="vehicle-cascade-note" aria-live="polite">{message} You can enter your vehicle manually below.</div>}
+    <button type="button" onClick={() => { setManual(true); setLoading(""); setMessage(""); }}>Vehicle not listed? Enter details manually</button>
   </>;
 }

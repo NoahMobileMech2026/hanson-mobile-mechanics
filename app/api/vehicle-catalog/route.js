@@ -6,7 +6,8 @@ const AUTOTOOLS = "https://autotools.brightcoding.dev/api/vehicles/options";
 async function getCatalog(path) {
   const response = await fetch(BASE + path, {
     headers: { Accept: "application/json" },
-    cache: "no-store"
+    cache: "no-store",
+    signal: AbortSignal.timeout(5000)
   });
 
   const data = await response.json().catch(() => null);
@@ -17,6 +18,29 @@ async function getCatalog(path) {
   }
 
   return data;
+}
+
+function catalogRows(data) {
+  return Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : Array.isArray(data?.options) ? data.options : [];
+}
+
+function trimOptions(data) {
+  const seen = new Set();
+  return catalogRows(data).flatMap((row) => {
+    const name = String(typeof row === "string" ? row : row?.name || row?.label || row?.value || "").trim();
+    if (!name || seen.has(name.toLowerCase())) return [];
+    seen.add(name.toLowerCase());
+    return [option(name, name)];
+  });
+}
+
+async function secondaryTrimOptions(year, make, model) {
+  const query = new URLSearchParams({ step: "trims", year, make, model });
+  const response = await fetch(AUTOTOOLS + "?" + query.toString(), {
+    headers: { Accept: "application/json" }, cache: "no-store", signal: AbortSignal.timeout(5000)
+  });
+  if (!response.ok) return [];
+  return trimOptions(await response.json());
 }
 
 async function getExactEngineOptions({ year, make, model, trim }) {
@@ -30,7 +54,8 @@ async function getExactEngineOptions({ year, make, model, trim }) {
 
   const response = await fetch(AUTOTOOLS + "?" + query.toString(), {
     headers: { Accept: "application/json" },
-    cache: "no-store"
+    cache: "no-store",
+    signal: AbortSignal.timeout(5000)
   });
 
   if (!response.ok) return [];
@@ -72,6 +97,18 @@ export async function GET(request) {
   const trim = searchParams.get("trim");
 
   try {
+    // Verified US-market 2009 EX35: Base and Journey, both 3.5L V6.
+    // https://www.edmunds.com/infiniti/ex35/2009/review/
+    const isEX35 = year === "2009" && make?.trim().toLowerCase() === "infiniti" && model?.trim().toLowerCase() === "ex35";
+    if (isEX35 && level === "trims") {
+      return NextResponse.json({ options: [option("Base", "Base"), option("Journey", "Journey")], source: "verified-local" });
+    }
+    if (isEX35 && level === "engines" && trim) {
+      return NextResponse.json({ options: [option("3.5L V6", "3.5L V6")], source: "verified-local" });
+    }
+    if (level === "engines" && trim === "Not sure") {
+      return NextResponse.json({ options: [] });
+    }
     if (level === "years") {
       const rows = await getCatalog("/years?scope=light");
       return NextResponse.json({
@@ -103,16 +140,14 @@ export async function GET(request) {
     }
 
     if (level === "trims" && year && make && model) {
-      const rows = await getCatalog(
+      const primary = await getCatalog(
         "/trims?year=" + encodeURIComponent(year) +
         "&make=" + encodeURIComponent(make) +
         "&model=" + encodeURIComponent(model)
-      );
-      return NextResponse.json({
-        options: (Array.isArray(rows) ? rows : []).map((row) =>
-          option(row.name, row.name, { id: row.id, kind: row.kind })
-        )
-      });
+      ).then(trimOptions).catch(() => []);
+      if (primary.length) return NextResponse.json({ options: primary, source: "wenmar" });
+      const secondary = await secondaryTrimOptions(year, make, model).catch(() => []);
+      return NextResponse.json({ options: secondary, source: secondary.length ? "secondary" : "unavailable" });
     }
 
     if (level === "engines" && year && make && model && trim) {

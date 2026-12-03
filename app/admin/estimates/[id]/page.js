@@ -12,6 +12,9 @@ export default function EstimatePage() {
   const [authorized, setAuthorized] = useState(null);
   const [estimate, setEstimate] = useState(null);
   const [items, setItems] = useState([]);
+  const [share, setShare] = useState(null);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareMessage, setShareMessage] = useState("");
 
   useEffect(() => { init(); }, [id]);
 
@@ -23,6 +26,8 @@ export default function EstimatePage() {
     if (!admin || admin.role !== "owner") { setAuthorized(false); return; }
     setAuthorized(true);
     await load();
+    const {data} = await supabase.rpc("manage_estimate_share", {p_estimate_id:String(id), p_action:"get"});
+    setShare(data || null);
   }
 
   async function load() {
@@ -32,6 +37,30 @@ export default function EstimatePage() {
     ]);
     setEstimate(estimateRes.data);
     setItems(itemsRes.data ?? []);
+  }
+
+  async function manageShare(action) {
+    if (action === "publish" && share?.token && !window.confirm("Replace the existing link? The old link will stop working.")) return;
+    if (action === "revoke" && !window.confirm("Disable this customer estimate link?")) return;
+    setShareBusy(true);
+    setShareMessage("");
+    try {
+      const {data,error} = await supabase.rpc("manage_estimate_share", {p_estimate_id:String(id), p_action:action});
+      if (error) throw error;
+      setShare(data || null);
+      setShareMessage(action === "revoke" ? "Link disabled." : "Customer link created. Copy it below.");
+    } catch(error) {
+      setShareMessage(error?.code === "PGRST202" ? "Estimate sharing requires the one-time database setup." : error?.message || "Could not update the estimate link.");
+    } finally { setShareBusy(false); }
+  }
+
+  function shareUrl() {
+    return share?.token ? window.location.origin + "/estimate#" + share.token : "";
+  }
+
+  async function copyShare() {
+    try { await navigator.clipboard.writeText(shareUrl()); setShareMessage("Link copied. Send it by text or email."); }
+    catch { setShareMessage("Select and copy the link from the field below."); }
   }
 
   async function updateEstimate(field, value) {
@@ -79,6 +108,23 @@ export default function EstimatePage() {
           <button className="btn btn-primary" onClick={convertToInvoice}>Convert to Invoice</button>
         </div>
       </header>
+
+      <section className="admin-panel no-print">
+        <h2>Share Estimate With Customer</h2>
+        <p>Create a private, read-only copy of the current estimate. Customers do not need an account. Only share the link with the intended recipient.</p>
+        <div className="admin-header-actions">
+          <button className="btn btn-primary" disabled={shareBusy || !items.length} onClick={()=>manageShare("publish")}>{share?.token ? "Replace / Update Customer Link" : "Create Customer Link"}</button>
+          {share?.token && <>
+            <button className="btn btn-secondary" disabled={shareBusy} onClick={copyShare}>Copy Estimate Link</button>
+            <a className="btn btn-secondary" href={shareUrl()} target="_blank" rel="noopener noreferrer">Preview Customer Estimate</a>
+            <button className="btn btn-secondary" disabled={shareBusy} onClick={()=>manageShare("revoke")}>Disable Link</button>
+          </>}
+        </div>
+        {share?.token && <label>Customer link<input readOnly value={shareUrl()} onFocus={e=>e.target.select()}/></label>}
+        {share?.expires_at && <p>Link expires: {new Date(share.expires_at).toLocaleString()}</p>}
+        <p>Changes to an estimate do not automatically update a shared copy. Replace the link and send the new one after editing.</p>
+        {shareMessage && <p role="status">{shareMessage}</p>}
+      </section>
 
       <section className="invoice-sheet">
         <div className="invoice-brand-row">
